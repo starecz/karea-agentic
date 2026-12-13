@@ -85,6 +85,10 @@ import {
   CLOSE_ALL,
   CLOSE_ONLY,
   KEEP_OPEN,
+  switchTarget,
+  autoSyncPlan,
+  gitOperationEvents,
+  mergeEvents,
 } from './rules'
 import type { Meeting, Preset, ViewedTask } from './rules'
 
@@ -178,6 +182,8 @@ const turnWrote = atom({ plugin: 'karea', key: 'turnWrote' } as const, false)
 const syncing = atom({ plugin: 'karea', key: 'syncing' } as const, false)
 // KA1065: a status the conversation suggests for the active task, and the ones the user said no to.
 const statusProposal = atom({ plugin: 'karea', key: 'statusProposal' } as const, null as { shortid: string; to: string } | null)
+const autoSyncKey = atom({ plugin: 'karea', key: 'autoSyncKey' } as const, '')
+const autoSyncAt = atom({ plugin: 'karea', key: 'autoSyncAt' } as const, 0)
 const declinedStatus = atom({ plugin: 'karea', key: 'declinedStatus' } as const, [] as string[])
 const earlier = atom({ plugin: 'karea', key: 'earlier' } as const, null)
 const openDecisions = atom({ plugin: 'karea', key: 'openDecisions' } as const, [])
@@ -233,6 +239,8 @@ type Config = {
   proposeStatus: boolean
   mcpServer: string
   writeStatusFile: boolean
+  autoSync: boolean
+  autoSyncGapMs: number
 }
 
 let cfg: Config = {
@@ -246,6 +254,8 @@ let cfg: Config = {
   proposeStatus: false,
   mcpServer: '',
   writeStatusFile: false,
+  autoSync: true,
+  autoSyncGapMs: 10 * 60 * 1000,
 }
 
 async function recordProgress($: EngineInterface, found: readonly string[]) {
@@ -508,6 +518,40 @@ async function activate($: EngineInterface, ref: string, setInProgress: boolean)
       ? `\n${previous.shortid} still has ${leftBehind.length} unsynced event${leftBehind.length === 1 ? '' : 's'} (${leftBehind.join(', ')}). /ksync recap lists it.`
       : ''
   return `${head}${lines.length > 0 ? `\n  ${lines.join('\n  ')}` : ''}${warn}`
+}
+
+/** KA1268: the turn ended with work the active task does not have yet: sync it now, or when the gap is over. */
+async function maybeAutoSync($: EngineInterface) {
+  if (!cfg.autoSync) return
+  const task = await read($, active)
+  if (!task) return
+  const plan = autoSyncPlan({
+    pending: await read($, pending),
+    lastSyncAt: await read($, lastSyncAt),
+    now: await $.clock.now(),
+    gapMs: cfg.autoSyncGapMs,
+    syncing: await read($, syncing),
+    lastKey: await read($, autoSyncKey),
+  })
+  if (plan.kind === 'now') {
+    await update($, autoSyncKey, () => plan.key)
+    await update($, autoSyncAt, () => 0)
+    $.ui.log(`karea: syncing ${task.shortid} with this turn's work.`)
+    await startSync($, task.shortid)
+  } else if (plan.kind === 'later' && (await read($, autoSyncAt)) !== plan.at) {
+    // One timer per due time; whatever is pending then is synced (it waits for Claude to be idle).
+    await update($, autoSyncAt, () => plan.at)
+    const wait = Math.max(1000, plan.at - (await $.clock.now()))
+    $.clock.after(wait, () => void (async () => {
+      if ((await read($, autoSyncAt)) !== plan.at) return
+      await update($, autoSyncAt, () => 0)
+      const current = await read($, active)
+      if (!current || (await read($, pending)).length === 0 || (await read($, syncing))) return
+      const key = [...(await read($, pending))].sort().join('|')
+      await update($, autoSyncKey, () => key)
+      await startSync($, current.shortid)
+    })())
+  }
 }
 
 async function poll($: EngineInterface) {
@@ -806,6 +850,8 @@ export const register: Register = (on, options) => {
     proposeStatus: options.proposeStatus === true,
     mcpServer: String(options.mcpServer ?? '').trim(),
     writeStatusFile: options.statusFile === true,
+    autoSync: options.autoSync !== false,
+    autoSyncGapMs: Math.max(0, Number(options.autoSyncMinutes ?? 10)) * 60000,
   }
   const { hasApi, preset, extraPatterns, pollMs, showReceipts } = cfg
 
@@ -830,6 +876,12 @@ export const register: Register = (on, options) => {
     await update($, pending, list => list.filter(item => !item.startsWith('open question:')))
     await restoreTask($)
     await refreshChip($)
+    // KA1268: a reload drops the timer of a sync that was due: set it again.
+    if ((await read($, autoSyncAt)) !== 0) {
+      await update($, autoSyncAt, () => 0)
+      await update($, autoSyncKey, () => '')
+      void maybeAutoSync($)
+    }
     void checkVersion($)
     return next(e)
   })
@@ -984,6 +1036,8 @@ export const register: Register = (on, options) => {
     if (e.agentId === undefined && (await read($, syncing))) {
       await update($, syncing, () => false)
       if ((await read($, turnWrote)) && (await read($, active))) await markTaskSynced($)
+    } else if (e.agentId === undefined && e.reason === 'answer') {
+      await maybeAutoSync($)
     }
     if (!(cfg.detectDecisions || cfg.proposeStatus) || e.agentId !== undefined || e.reason !== 'answer') return done
     if ((await read($, turnWrote)) || !(await read($, active))) return done
@@ -1036,6 +1090,12 @@ export const register: Register = (on, options) => {
       if (!task && ref && isShortId(ref) && /link_session|doing|edit_task|set_context|add_note/.test(action)) {
         await activate($, ref, false)
         task = await read($, active)
+      } else if (task && switchTarget(action, input, refs, task)) {
+        // KA1268: Claude moved on to another task: what it does next belongs there.
+        const before = task.shortid
+        await activate($, switchTarget(action, input, refs, task) as string, false)
+        task = await read($, active)
+        if (task && task.shortid !== before) $.ui.log(`karea: active task is now ${task.shortid} (was ${before}).`)
       }
 
       await update($, turnWrote, () => true)
@@ -1060,9 +1120,12 @@ export const register: Register = (on, options) => {
         stderr?: string
         backgroundTaskId?: string
         interrupted?: boolean
+        gitOperation?: unknown
       }
       if (out.backgroundTaskId || out.interrupted) return ran
-      await recordProgress($, progressEvents(e.command, `${out.stdout ?? ''}\n${out.stderr ?? ''}`, preset, extraPatterns))
+      // KA1268: Claude Code's own reading of the git command also counts (a quiet commit prints nothing).
+      const found = mergeEvents(progressEvents(e.command, `${out.stdout ?? ''}\n${out.stderr ?? ''}`, preset, extraPatterns), gitOperationEvents(out.gitOperation))
+      await recordProgress($, found)
       return ran
     }
 

@@ -1,6 +1,6 @@
 {
   "name": "karea",
-  "version": "0.4.14",
+  "version": "0.4.15",
   "description": "Shows whether your active Karea task is in sync with what this session did: hint-line chip, behind band, changed-in-Karea alerts, task pane, sync receipts, a /ksync command and the Karea skill",
   "types": "./types/index.d.ts",
   "userConfig": {
@@ -52,6 +52,18 @@
       "title": "Propose status changes",
       "description": "Off by default. When on, after each reply a small Haiku call (billed to your account; shared with decision spotting when both are on) judges whether the active task now looks in progress, blocked, in review or done, and offers to set that status. A No is not asked again for that task and status.",
       "default": false
+    },
+    "autoSync": {
+      "type": "boolean",
+      "title": "Sync the task when Claude finishes",
+      "description": "On by default. When a reply ends with work the active task does not have yet (edits, commits, deploys), Claude is asked to update the task right away, so you never have to ask. File edits alone wait until the last sync is older than the minutes below; a commit, push or deploy syncs at once.",
+      "default": true
+    },
+    "autoSyncMinutes": {
+      "type": "number",
+      "title": "Minimum minutes between automatic syncs for file edits",
+      "description": "10 by default. 0 syncs after every reply that changed files.",
+      "default": 10
     },
     "pollSeconds": {
       "type": "number",

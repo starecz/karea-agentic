@@ -828,3 +828,60 @@ export function isOlderVersion(mine: string, latest: string): boolean {
 export function outdatedNotice(mine: string, latest: string): string {
   return `Karea plugin ${mine} is out of date: ${latest} is out, with fixes. Update it: /plugin, Marketplaces, karea-agentic, Update marketplace. Turn on auto-update there too, so this does not happen again.`
 }
+
+// KA1268: Claude moved on to another task: setting it in progress, or linking the session to it.
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+export function switchTarget(action: string, input: Record<string, unknown>, refs: readonly string[], task: { shortid: string; id: string } | null): string | undefined {
+  const ref = refs[0]
+  if (!ref || refs.length !== 1 || !(isShortId(ref) || UUID.test(ref))) return undefined
+  if (task && writeTouchesTask([ref], task)) return undefined
+  const params = kareaParams(input)
+  const startsWork = /link_session|karea_doing/.test(action) || (/edit_task$/.test(action) && params.status === 'in_progress')
+  return startsWork ? ref : undefined
+}
+
+/** A pending event that is more than a file edit: a commit, push, deploy, test run and the like. */
+export function hasMilestone(pending: readonly string[]): boolean {
+  return pending.some(item => !/^edited /.test(item))
+}
+
+export type AutoSyncInput = {
+  pending: readonly string[]
+  lastSyncAt: number
+  now: number
+  gapMs: number
+  syncing: boolean
+  lastKey: string
+}
+export type AutoSyncPlan = { kind: 'now'; key: string } | { kind: 'later'; at: number } | { kind: 'skip' }
+
+/**
+ * KA1268: when a turn ends with work the task does not have yet, sync it then,
+ * not only when the user writes again (the last turn of a session was never
+ * synced). At most once per set of events, so a sync Claude declines is not
+ * asked again for the same work; file edits alone wait for the gap since the
+ * last sync, a commit or a deploy does not.
+ */
+export function autoSyncPlan(i: AutoSyncInput): AutoSyncPlan {
+  // A write to the active task clears what was pending: anything left came after it.
+  if (i.pending.length === 0 || i.syncing) return { kind: 'skip' }
+  const key = [...i.pending].sort().join('|')
+  if (key === i.lastKey) return { kind: 'skip' }
+  const due = i.lastSyncAt + i.gapMs
+  if (i.lastSyncAt === 0 || i.now >= due || hasMilestone(i.pending)) return { kind: 'now', key }
+  return { kind: 'later', at: due }
+}
+
+/** KA1268: what Claude Code itself saw a git command do (its gitOperation), as progress events. */
+export function gitOperationEvents(op: unknown): string[] {
+  if (!op || typeof op !== 'object') return []
+  const o = op as { commit?: { sha?: unknown; kind?: unknown }; push?: { branch?: unknown } }
+  const out: string[] = []
+  if (o.commit && typeof o.commit.sha === 'string' && o.commit.sha) out.push('committed')
+  if (o.push && typeof o.push.branch === 'string') out.push('pushed')
+  return out
+}
+
+export function mergeEvents(a: readonly string[], b: readonly string[]): string[] {
+  return [...a, ...b.filter(x => !a.includes(x))]
+}

@@ -40,6 +40,8 @@ declare module 'claude-code' {
       syncing: boolean
       statusProposal: { shortid: string; to: string } | null
       declinedStatus: string[]
+      autoSyncKey: string
+      autoSyncAt: number
     }
   }
 }
