@@ -689,21 +689,43 @@ export function trackOpenDecisions(open: readonly OpenDecision[], reply: string)
   return merged.slice(-5)
 }
 
-export type Meeting = { id: string; startAt: number; title: string; project: string }
+// `when` is the date and time exactly as Karea printed them, in the user's time zone: shown as is.
+export type Meeting = { id: string; startAt: number; when: string; title: string; project: string }
 
-// karea_list_meetings text: "- 2026-10-08 13:00 - Title [Project] (id: <uuid>)", times in UTC, maybe
-// followed by " - 2 open question(s)" (KA990).
+// The instant a wall-clock time in `zone` stands for (two passes, so a time next to a clock change lands right).
+// No zone, or one this runtime does not know, means UTC, as older Karea servers printed.
+function wallToInstant(y: number, mo: number, d: number, h: number, mi: number, zone: string): number {
+  const wall = Date.UTC(y, mo - 1, d, h, mi)
+  if (!zone) return wall
+  try {
+    const fmt = new Intl.DateTimeFormat('en-US', { timeZone: zone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' })
+    const offset = (at: number) => {
+      const p = Object.fromEntries(fmt.formatToParts(new Date(at)).map(x => [x.type, x.value]))
+      return Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour), Number(p.minute)) - Math.floor(at / 60000) * 60000
+    }
+    const first = wall - offset(wall)
+    return wall - offset(first)
+  } catch {
+    return wall
+  }
+}
+
+// karea_list_meetings text: "- 2026-10-08 13:00 Europe/Madrid - Title [Project] (id: <uuid>)", the time in the
+// user's zone, named after it (KA1068; older servers printed UTC with no zone), maybe followed by
+// " - 2 open question(s)" (KA990).
 export function parseMeetings(text: string): Meeting[] {
   const meetings: Meeting[] = []
   for (const line of text.split('\n')) {
     // KA1226: the server writes the time zone after the time (KA1068) and " @ location" after the project.
-    const match = line.match(/^- (\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})(?: [A-Za-z][\w+\-]*(?:\/[\w+\-]+)*)? - (.+?) \(id: ([0-9a-f-]{36})\)(?: - \d+ open questions?(?:\(s\))?)?\s*$/)
+    const match = line.match(/^- (\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})(?: ([A-Za-z][\w+\-]*(?:\/[\w+\-]+)*))? - (.+?) \(id: ([0-9a-f-]{36})\)(?: - \d+ open questions?(?:\(s\))?)?\s*$/)
     if (!match) continue
-    const [, y, mo, d, h, mi, rest = '', id = ''] = match
+    const [, y, mo, d, h, mi, zone = '', rest = '', id = ''] = match
     const filed = rest.match(/^(.*?)\s*\[([^\]]+)\](?: @ .*)?$/)
     const project = filed?.[2] ?? ''
     const title = (filed?.[1] ?? rest).trim()
-    meetings.push({ id, startAt: Date.UTC(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi)), title, project })
+    // KA1280: the time was read as UTC and shown in the computer's zone, so a 15:00 Madrid meeting read 16:00.
+    const startAt = wallToInstant(Number(y), Number(mo), Number(d), Number(h), Number(mi), zone)
+    meetings.push({ id, startAt, when: `${y}-${mo}-${d} ${h}:${mi}`, title, project })
   }
   return meetings.sort((a, b) => a.startAt - b.startAt)
 }
@@ -719,9 +741,9 @@ export function pickMeeting(meetings: readonly Meeting[], name: string, project:
 }
 
 export function meetingLabel(meeting: Meeting): string {
-  const at = new Date(meeting.startAt)
-  const day = at.toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short' })
-  const time = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`
+  const [date = '', time = ''] = meeting.when.split(' ')
+  const [y, mo, d] = date.split('-').map(Number)
+  const day = new Date(Date.UTC(y ?? 1970, (mo ?? 1) - 1, d ?? 1)).toLocaleDateString('en-GB', { timeZone: 'UTC', weekday: 'short', day: '2-digit', month: 'short' })
   return `${clip(meeting.title, 40)} (${day} ${time})`
 }
 

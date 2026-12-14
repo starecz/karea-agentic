@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { isKareaWrite, kareaAction, parseMeetings, pickMeeting } from './rules'
+import { isKareaWrite, kareaAction, meetingLabel, parseMeetings, pickMeeting } from './rules'
 
 const LIST = [
   'Meetings (6):',
@@ -20,6 +20,7 @@ test('reads Karea meeting lines', async () => {
   expect(meetings[0]).toEqual({
     id: 'aaaaaaaa-0000-4000-8000-000000000001',
     startAt: Date.UTC(2026, 9, 8, 12, 0),
+    when: '2026-10-08 12:00',
     title: 'ACME : Portal Refinement Call',
     project: 'Acme',
   })
@@ -286,8 +287,10 @@ test('KA1226: reads the lines the server writes now, with the time zone and a lo
   ].join('\n')
   const meetings = parseMeetings(text)
   expect(meetings).toHaveLength(3)
-  expect(meetings[0]).toEqual({ id: 'bbbbbbbb-0000-4000-8000-000000000001', startAt: Date.UTC(2026, 10, 26, 14, 0), title: 'JJJQ : Assisted Service Refinement Call', project: 'JnJ' })
-  expect(meetings[1]).toEqual({ id: 'bbbbbbbb-0000-4000-8000-000000000002', startAt: Date.UTC(2026, 10, 30, 13, 30), title: 'SFDC Deliver - Weekly Connect', project: 'JnJ' })
+  // KA1280: the printed time is in the named zone: 14:00 in Madrid (winter, UTC+1) is 13:00 UTC.
+  expect(meetings[0]).toEqual({ id: 'bbbbbbbb-0000-4000-8000-000000000001', startAt: Date.UTC(2026, 10, 26, 13, 0), when: '2026-11-26 14:00', title: 'JJJQ : Assisted Service Refinement Call', project: 'JnJ' })
+  expect(meetings[1]).toEqual({ id: 'bbbbbbbb-0000-4000-8000-000000000002', startAt: Date.UTC(2026, 10, 30, 16, 30), when: '2026-11-30 13:30', title: 'SFDC Deliver - Weekly Connect', project: 'JnJ' })
+  expect(meetings[2]?.startAt).toBe(Date.UTC(2026, 11, 1, 9, 0))
   expect(meetings[2]?.title).toBe('Dentist')
   expect(pickMeeting(meetings, 'weekly connect', 'JnJ')?.id).toBe('bbbbbbbb-0000-4000-8000-000000000002')
 })
@@ -298,4 +301,19 @@ test('KA1226: karea_help about karea_create_question is a read, not a question c
   expect(isKareaWrite('mcp__karea__karea_help', input)).toBe(false)
   expect(kareaAction('mcp__claude_ai_Karea__karea_help', input)).toBe('karea_help')
   expect(kareaAction('mcp__karea__karea_meetings_write', { action: 'karea_create_question', params: {} })).toBe('karea_create_question')
+})
+
+test('KA1280: the meeting offered shows the time Karea printed, not shifted by the computer zone', async () => {
+  const meetings = parseMeetings([
+    'Meetings (2):',
+    '- 2026-12-14 15:00 Europe/Madrid - JJJQ : Assisted Service Daily Scrum/ Demo session [JnJ] (id: cccccccc-0000-4000-8000-000000000001)',
+    '- 2026-07-14 15:00 Europe/Madrid - Summer Daily [JnJ] (id: cccccccc-0000-4000-8000-000000000002)',
+  ].join('\n'))
+  const winter = meetings.find(m => m.title.startsWith('JJJQ'))
+  expect(winter?.startAt).toBe(Date.UTC(2026, 11, 14, 14, 0))
+  expect(meetingLabel(winter!)).toContain('14 Dec 15:00)')
+  expect(meetingLabel(winter!)).not.toContain('16:00')
+  const summer = meetings.find(m => m.title.startsWith('Summer'))
+  expect(summer?.startAt).toBe(Date.UTC(2026, 6, 14, 13, 0))
+  expect(meetingLabel(summer!)).toContain('15:00')
 })
