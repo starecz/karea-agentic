@@ -65,6 +65,12 @@
       "description": "10 by default. 0 syncs after every reply that changed files.",
       "default": 10
     },
+    "judgeProgress": {
+      "type": "boolean",
+      "title": "Notice progress without file changes",
+      "description": "On by default. When a reply ran commands but changed no files and wrote nothing to Karea, one small Haiku call (billed to your account) judges whether it made progress worth recording, such as a result, a cause found or a decision. If so, Claude is asked to update the task. Chat-only replies are never checked. Needs automatic sync to be on.",
+      "default": true
+    },
     "pollSeconds": {
       "type": "number",
       "title": "Check Karea every (seconds)",

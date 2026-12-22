@@ -87,6 +87,9 @@ import {
   KEEP_OPEN,
   switchTarget,
   autoSyncPlan,
+  dropJudged,
+  parseProgress,
+  PROGRESS_SYSTEM,
   gitOperationEvents,
   mergeEvents,
 } from './rules'
@@ -184,6 +187,8 @@ const syncing = atom({ plugin: 'karea', key: 'syncing' } as const, false)
 const statusProposal = atom({ plugin: 'karea', key: 'statusProposal' } as const, null as { shortid: string; to: string } | null)
 const autoSyncKey = atom({ plugin: 'karea', key: 'autoSyncKey' } as const, '')
 const autoSyncAt = atom({ plugin: 'karea', key: 'autoSyncAt' } as const, 0)
+const lastAskAt = atom({ plugin: 'karea', key: 'lastAskAt' } as const, 0)
+const turnRan = atom({ plugin: 'karea', key: 'turnRan' } as const, false)
 const declinedStatus = atom({ plugin: 'karea', key: 'declinedStatus' } as const, [] as string[])
 const earlier = atom({ plugin: 'karea', key: 'earlier' } as const, null)
 const openDecisions = atom({ plugin: 'karea', key: 'openDecisions' } as const, [])
@@ -240,6 +245,7 @@ type Config = {
   mcpServer: string
   writeStatusFile: boolean
   autoSync: boolean
+  judgeProgress: boolean
   autoSyncGapMs: number
 }
 
@@ -255,6 +261,7 @@ let cfg: Config = {
   mcpServer: '',
   writeStatusFile: false,
   autoSync: true,
+  judgeProgress: true,
   autoSyncGapMs: 10 * 60 * 1000,
 }
 
@@ -318,6 +325,8 @@ async function startSync($: EngineInterface, shortid: string) {
   const first = (await read($, events))[0]?.at ?? 0
   const stale = [...staleSince(await read($, contextAges), first)]
   await update($, syncing, () => true)
+  const asked = await $.clock.now()
+  await update($, lastAskAt, () => asked)
   await $.prompt.submit({ text: syncPrompt(shortid, await read($, pending), stale), asUser: true }).catch(() => update($, syncing, () => false))
 }
 
@@ -527,7 +536,7 @@ async function maybeAutoSync($: EngineInterface) {
   if (!task) return
   const plan = autoSyncPlan({
     pending: await read($, pending),
-    lastSyncAt: await read($, lastSyncAt),
+    lastSyncAt: Math.max(await read($, lastSyncAt), await read($, lastAskAt)),
     now: await $.clock.now(),
     gapMs: cfg.autoSyncGapMs,
     syncing: await read($, syncing),
@@ -610,6 +619,18 @@ async function declineStatusProposal($: EngineInterface) {
   const proposal = await read($, statusProposal)
   await update($, statusProposal, () => null)
   if (proposal) await update($, declinedStatus, list => [...list.filter(k => k !== `${proposal.shortid}:${proposal.to}`), `${proposal.shortid}:${proposal.to}`].slice(-50))
+}
+
+/** KA1409: work no pattern sees (a result, a root cause, a decision): a cheap gate first, then one small model call. */
+async function judgeTurn($: EngineInterface, answer: string) {
+  if (!cfg.autoSync || !cfg.judgeProgress || !answer.trim() || (await read($, pending)).length > 0) return
+  const reply = await $.model
+    .complete({ model: 'haiku', system: PROGRESS_SYSTEM, prompt: answer.slice(0, 6000), maxTokens: 100, timeoutMs: 15000 })
+    .catch(() => undefined)
+  const found = reply?.isAnswered ? parseProgress(reply.text) : undefined
+  if (!found || (await read($, turnWrote)) || (await read($, syncing))) return
+  await recordProgress($, [found])
+  await maybeAutoSync($)
 }
 
 async function analyzeTurn($: EngineInterface, prompt: string, answer: string) {
@@ -851,6 +872,7 @@ export const register: Register = (on, options) => {
     mcpServer: String(options.mcpServer ?? '').trim(),
     writeStatusFile: options.statusFile === true,
     autoSync: options.autoSync !== false,
+    judgeProgress: options.judgeProgress !== false,
     autoSyncGapMs: Math.max(0, Number(options.autoSyncMinutes ?? 10)) * 60000,
   }
   const { hasApi, preset, extraPatterns, pollMs, showReceipts } = cfg
@@ -995,6 +1017,7 @@ export const register: Register = (on, options) => {
 
     await update($, lastPrompt, () => e.text)
     await update($, turnWrote, () => false)
+    await update($, turnRan, () => false)
     const now = await $.clock.now()
     const previous = await read($, lastPromptAt)
     const wasCompacted = await read($, needsReread)
@@ -1036,8 +1059,17 @@ export const register: Register = (on, options) => {
     if (e.agentId === undefined && (await read($, syncing))) {
       await update($, syncing, () => false)
       if ((await read($, turnWrote)) && (await read($, active))) await markTaskSynced($)
+      else if (await read($, active)) {
+        await update($, pending, dropJudged)
+        await refreshChip($)
+      }
     } else if (e.agentId === undefined && e.reason === 'answer') {
       await maybeAutoSync($)
+      if ((await read($, turnRan)) && !(await read($, turnWrote)) && (await read($, active))) {
+        const { answer } = e
+        $.clock.after(0, () => void judgeTurn($, answer))
+      }
+      await update($, turnRan, () => false)
     }
     if (!(cfg.detectDecisions || cfg.proposeStatus) || e.agentId !== undefined || e.reason !== 'answer') return done
     if ((await read($, turnWrote)) || !(await read($, active))) return done
@@ -1113,6 +1145,8 @@ export const register: Register = (on, options) => {
     }
 
     if (readsTask(tool, input, await read($, active)) && (await read($, remote))) await clearRemote($)
+
+    if (e.tool === 'Bash' || tool === 'Edit' || tool === 'Write' || tool === 'NotebookEdit') await update($, turnRan, () => true)
 
     if (e.tool === 'Bash') {
       const out = (ran.result ?? {}) as {

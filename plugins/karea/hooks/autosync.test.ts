@@ -170,3 +170,59 @@ test('KA1268: a quiet commit and push count through Claude Code\'s own reading o
   expect(status.text).toContain('Not synced yet: committed, pushed')
 })
 
+
+const verdict = (text: string) => ({ value: { isAnswered: true, text, usage: { input_tokens: 1, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } } }) as never
+
+async function judged($: never, on: never, text: string) {
+  const engine = $ as any
+  const hook = on as any
+  const clock = mock.clock(hook, { now: T0 })
+  mock.env(hook, { HOME: '/tmp' })
+  hook('tool.call', (_: unknown, e: any) => (e.tool === 'Bash' ? shell(e.command) : { result: '', text: '' }) as never)
+  hook('turn.complete', (_: unknown, e: unknown) => e as never)
+  hook('ui.log', () => ({ value: undefined }) as never)
+  const seen = { calls: 0, sent: [] as string[] }
+  hook('model.complete', () => { seen.calls += 1; return verdict(text) })
+  hook('prompt.submit', (_: unknown, e: any) => { seen.sent.push(e.text); return e as never })
+  await engine.command.run({ command: 'ksync', args: 'pick KA9' })
+  const turn = async (id: string) => { await engine.turn.complete(done(id)); await clock.advance(10) }
+  return { engine, clock, seen, turn }
+}
+
+test('KA1409: a result found by running commands is synced, and asked once', async ($, on) => {
+  const { engine, seen, turn } = await judged($ as never, on as never, '{"progress": true, "what": "found the slow query"}')
+  await engine.tool.call({ tool: 'Bash', command: 'grep -r slow src' })
+  await turn('t1')
+  expect(seen.calls).toBe(1)
+  expect(syncs(seen.sent).length).toBe(1)
+  expect(syncs(seen.sent)[0]).toContain('found the slow query')
+
+  // Claude had nothing to write: the item is dropped, no loop, and the next one waits for the gap.
+  await turn('t2')
+  const status = await engine.command.run({ command: 'ksync', args: 'status' })
+  expect(status.text).toContain('Nothing waiting to be synced.')
+  await engine.tool.call({ tool: 'Bash', command: 'ls' })
+  await turn('t3')
+  expect(syncs(seen.sent).length).toBe(1)
+})
+
+test('KA1409: no progress asks nothing; a chat-only turn or one that wrote to Karea is not judged', async ($, on) => {
+  const { engine, seen, turn } = await judged($ as never, on as never, '{"progress": false}')
+  await turn('chat')
+  expect(seen.calls).toBe(0)
+  await engine.tool.call({ tool: 'Bash', command: 'ls' })
+  await turn('t1')
+  expect(seen.calls).toBe(1)
+  await engine.tool.call({ tool: 'Bash', command: 'ls' })
+  await engine.tool.call({ tool: 'mcp__karea__karea_notes_write', action: 'karea_add_note', params: { task: 'KA9', content: 'x' } })
+  await turn('t2')
+  expect(seen.calls).toBe(1)
+  expect(syncs(seen.sent).length).toBe(0)
+})
+
+test('KA1409: an unreadable verdict asks nothing', async ($, on) => {
+  const { engine, seen, turn } = await judged($ as never, on as never, 'sorry, no idea')
+  await engine.tool.call({ tool: 'Bash', command: 'ls' })
+  await turn('t1')
+  expect(syncs(seen.sent).length).toBe(0)
+})

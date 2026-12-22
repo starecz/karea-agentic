@@ -42,6 +42,8 @@ declare module 'claude-code' {
       declinedStatus: string[]
       autoSyncKey: string
       autoSyncAt: number
+      lastAskAt: number
+      turnRan: boolean
     }
   }
 }

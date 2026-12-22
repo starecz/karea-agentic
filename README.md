@@ -21,6 +21,7 @@
 
 - **Active task.** `/ksync pick KA123`, or automatic: a session started from Karea Connect (env var `KAREA_TASK`) picks its task, and a resumed session gets back the task it had.
 - **Changed in Karea.** While you are active it asks Karea what changed on the task since its last check (`karea_task_changes`, only edits by people in the browser or through Karea AI). After a gap of over an hour it re-reads the task once. Servers without `karea_task_changes` fall back to comparing task snapshots.
+- **Automatic sync.** When a reply ends with work the task does not have (edits, commits, deploys), Claude is asked to update the task. A reply that ran commands but changed no files gets one small Haiku call that judges whether it made progress worth recording. Settings: `autoSync`, `judgeProgress` (both on by default), `autoSyncMinutes`.
 - **Open subtasks.** If closing the task is refused because it has open subtasks, you are asked whether to close them too, and Claude gets your answer.
 
 ## Develop

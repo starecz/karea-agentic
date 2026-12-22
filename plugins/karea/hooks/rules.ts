@@ -864,7 +864,7 @@ export function switchTarget(action: string, input: Record<string, unknown>, ref
 
 /** A pending event that is more than a file edit: a commit, push, deploy, test run and the like. */
 export function hasMilestone(pending: readonly string[]): boolean {
-  return pending.some(item => !/^edited /.test(item))
+  return pending.some(item => !/^(edited |progress: )/.test(item))
 }
 
 export type AutoSyncInput = {
@@ -892,6 +892,27 @@ export function autoSyncPlan(i: AutoSyncInput): AutoSyncPlan {
   const due = i.lastSyncAt + i.gapMs
   if (i.lastSyncAt === 0 || i.now >= due || hasMilestone(i.pending)) return { kind: 'now', key }
   return { kind: 'later', at: due }
+}
+
+/** KA1409: one yes/no question about the end of a turn, asked only when it ran commands and wrote nothing to Karea. */
+export const PROGRESS_SYSTEM = `You judge the end of an AI coding agent's turn. Did this turn make progress that belongs in the task tracker: something was changed, released or produced, a result or root cause was found, or a decision was made? Answering a question, giving advice or a draft, reporting that something is still running, or an error message is NOT progress. Reply with JSON only: {"progress": false} if there is nothing to record, {"progress": true, "what": "<under 10 words>"} if there is.`
+
+const PROGRESS_LABEL = 'progress: '
+
+export function parseProgress(text: string): string | undefined {
+  try {
+    const found = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)) as { progress?: unknown; what?: unknown }
+    if (found.progress !== true) return undefined
+    const what = typeof found.what === 'string' ? found.what.replace(/\s+/g, ' ').trim().slice(0, 80) : ''
+    return `${PROGRESS_LABEL}${what || 'the last reply'}`
+  } catch {
+    return undefined
+  }
+}
+
+/** Claude was asked and found nothing to write: a judged item is not kept waiting, real work (edits, commits) is. */
+export function dropJudged(pending: readonly string[]): string[] {
+  return pending.filter(item => !item.startsWith(PROGRESS_LABEL))
 }
 
 /** KA1268: what Claude Code itself saw a git command do (its gitOperation), as progress events. */
