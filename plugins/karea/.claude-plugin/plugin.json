@@ -1,6 +1,6 @@
 {
   "name": "karea",
-  "version": "0.4.18",
+  "version": "0.4.19",
   "description": "Shows whether your active Karea task is in sync with what this session did: hint-line chip, behind band, changed-in-Karea alerts, task pane, sync receipts, a /ksync command and the Karea skill",
   "types": "./types/index.d.ts",
   "userConfig": {
@@ -68,7 +68,7 @@
     "judgeProgress": {
       "type": "boolean",
       "title": "Notice progress without file changes",
-      "description": "On by default. When a reply ran commands but changed no files and wrote nothing to Karea, one small Haiku call (billed to your account) judges whether it made progress worth recording, such as a result, a cause found or a decision. If so, Claude is asked to update the task. Chat-only replies are never checked. Needs automatic sync to be on.",
+      "description": "On by default. When Claude did work it has not written to Karea yet (ran commands, searched the web, or got the result of a background job), one small Haiku call (billed to your account) judges whether it made progress worth recording, such as a result, a cause found or a decision. If so, Claude is asked to update the task. Chat-only replies are never checked. Needs automatic sync to be on.",
       "default": true
     },
     "pollSeconds": {

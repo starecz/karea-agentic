@@ -894,8 +894,28 @@ export function autoSyncPlan(i: AutoSyncInput): AutoSyncPlan {
   return { kind: 'later', at: due }
 }
 
-/** KA1409: one yes/no question about the end of a turn, asked only when it ran commands and wrote nothing to Karea. */
-export const PROGRESS_SYSTEM = `You judge the end of an AI coding agent's turn. Did this turn make progress that belongs in the task tracker: something was changed, released or produced, a result or root cause was found, or a decision was made? Answering a question, giving advice or a draft, reporting that something is still running, or an error message is NOT progress. Reply with JSON only: {"progress": false} if there is nothing to record, {"progress": true, "what": "<under 10 words>"} if there is.`
+/** KA1409: tools whose use can produce something worth recording, in any kind of project. Karea's own and plain file reading do not count. */
+export function countsAsWork(tool: string): boolean {
+  if (/karea/i.test(tool)) return false
+  return tool.startsWith('mcp__') || ['Bash', 'BashOutput', 'TaskOutput', 'Edit', 'Write', 'NotebookEdit', 'WebFetch', 'WebSearch', 'Agent', 'Task'].includes(tool)
+}
+
+/** KA1409: one yes/no question about the end of a turn, asked only when work was done after the last Karea write. */
+export const PROGRESS_SYSTEM = `You judge the end of an AI coding agent's turn. Did this turn make progress that belongs in the task tracker: something was changed, released or produced, a result or root cause was found, or a decision was made? A run that failed or turned out invalid counts when the reply says what was learned from it. A result, cause or change counts even if something else is still running. NOT progress: answering a question, giving advice or a draft, only reporting that something is still running, or an error message with nothing learned. If the message lists what is ALREADY RECORDED in the tracker, only progress missing from that list counts; a reply that repeats or sums up what is recorded is not progress. Reply with JSON only: {"progress": false} if there is nothing to record, {"progress": true, "what": "<under 10 words>"} if there is.`
+
+export function progressPrompt(answer: string, recorded: string): string {
+  const reply = answer.slice(0, 6000)
+  return recorded ? `ALREADY RECORDED in this turn:\n${recorded}\n\nTHE REPLY:\n${reply}` : reply
+}
+
+/** What this turn's Karea writes said, newest last, kept short. */
+export function recordedText(before: string, input: Record<string, unknown>): string {
+  const params = (input.params && typeof input.params === 'object' ? input.params : input) as Record<string, unknown>
+  const said = ['status', 'title', 'context', 'content', 'markdown', 'note', 'description', 'resolution']
+    .flatMap(key => (typeof params[key] === 'string' && params[key] ? [`${key}: ${params[key] as string}`] : []))
+    .join('\n')
+  return [before, said].filter(Boolean).join('\n').slice(-4000)
+}
 
 const PROGRESS_LABEL = 'progress: '
 

@@ -44,6 +44,7 @@ declare module 'claude-code' {
       autoSyncAt: number
       lastAskAt: number
       turnRan: boolean
+      turnRecorded: string
     }
   }
 }

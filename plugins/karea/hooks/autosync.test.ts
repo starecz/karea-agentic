@@ -181,8 +181,8 @@ async function judged($: never, on: never, text: string) {
   hook('tool.call', (_: unknown, e: any) => (e.tool === 'Bash' ? shell(e.command) : { result: '', text: '' }) as never)
   hook('turn.complete', (_: unknown, e: unknown) => e as never)
   hook('ui.log', () => ({ value: undefined }) as never)
-  const seen = { calls: 0, sent: [] as string[] }
-  hook('model.complete', () => { seen.calls += 1; return verdict(text) })
+  const seen = { calls: 0, asked: [] as string[], sent: [] as string[] }
+  hook('model.complete', (_: unknown, e: any) => { seen.calls += 1; seen.asked.push(e.prompt); return verdict(text) })
   hook('prompt.submit', (_: unknown, e: any) => { seen.sent.push(e.text); return e as never })
   await engine.command.run({ command: 'ksync', args: 'pick KA9' })
   const turn = async (id: string) => { await engine.turn.complete(done(id)); await clock.advance(10) }
@@ -225,4 +225,50 @@ test('KA1409: an unreadable verdict asks nothing', async ($, on) => {
   await engine.tool.call({ tool: 'Bash', command: 'ls' })
   await turn('t1')
   expect(syncs(seen.sent).length).toBe(0)
+})
+
+const note = { tool: 'mcp__karea__karea_notes_write', action: 'karea_set_context', params: { task: 'KA9', title: 'Decisions', context: 'Use a queue' } }
+
+test('KA1409: after a turn that wrote to Karea, a turn started by a finished background job is judged', async ($, on) => {
+  const { engine, seen, turn } = await judged($ as never, on as never, '{"progress": true, "what": "test run was invalid"}')
+  await engine.prompt.submit({ text: 'go', origin: { kind: 'composer' } })
+  await engine.tool.call({ tool: 'Bash', command: 'npm test' })
+  await engine.tool.call(note)
+  await turn('t1')
+  expect(seen.calls).toBe(0)
+
+  await engine.prompt.submit({ text: 'job done', origin: { kind: 'task-notification' } })
+  await engine.tool.call({ tool: 'Bash', command: 'pytest -q' })
+  await turn('t2')
+  expect(seen.calls).toBe(1)
+  expect(seen.asked[0]).not.toContain('ALREADY RECORDED')
+})
+
+test('KA1409: a background job result counts as work even when Claude only reads it', async ($, on) => {
+  const { engine, seen, turn } = await judged($ as never, on as never, '{"progress": true, "what": "import finished"}')
+  await engine.prompt.submit({ text: 'job done', origin: { kind: 'task-notification' } })
+  await engine.tool.call({ tool: 'Read', file_path: '/tmp/out.txt' })
+  await turn('t1')
+  expect(syncs(seen.sent).length).toBe(1)
+})
+
+test('KA1409: work after an early Karea write is judged against what was written', async ($, on) => {
+  const { engine, seen, turn } = await judged($ as never, on as never, '{"progress": false}')
+  await engine.tool.call(note)
+  await engine.tool.call({ tool: 'WebSearch', query: 'x' })
+  await turn('t1')
+  expect(seen.calls).toBe(1)
+  expect(seen.asked[0]).toContain('ALREADY RECORDED')
+  expect(seen.asked[0]).toContain('Use a queue')
+  await engine.tool.call({ tool: 'Bash', command: 'ls' })
+  await turn('t2')
+  expect(seen.asked[1]).not.toContain('Use a queue')
+})
+
+test('KA1409: reading Karea or files alone is not work', async ($, on) => {
+  const { engine, seen, turn } = await judged($ as never, on as never, '{"progress": true, "what": "x"}')
+  await engine.tool.call({ tool: 'mcp__karea__karea_read', action: 'karea_view_task', params: { task: 'KA9' } })
+  await engine.tool.call({ tool: 'Read', file_path: '/tmp/a' })
+  await turn('t1')
+  expect(seen.calls).toBe(0)
 })

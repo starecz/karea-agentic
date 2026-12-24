@@ -90,6 +90,9 @@ import {
   dropJudged,
   parseProgress,
   PROGRESS_SYSTEM,
+  countsAsWork,
+  progressPrompt,
+  recordedText,
   gitOperationEvents,
   mergeEvents,
 } from './rules'
@@ -188,7 +191,9 @@ const statusProposal = atom({ plugin: 'karea', key: 'statusProposal' } as const,
 const autoSyncKey = atom({ plugin: 'karea', key: 'autoSyncKey' } as const, '')
 const autoSyncAt = atom({ plugin: 'karea', key: 'autoSyncAt' } as const, 0)
 const lastAskAt = atom({ plugin: 'karea', key: 'lastAskAt' } as const, 0)
+// Work done since the last Karea write of the turn, and what those writes said.
 const turnRan = atom({ plugin: 'karea', key: 'turnRan' } as const, false)
+const turnRecorded = atom({ plugin: 'karea', key: 'turnRecorded' } as const, '')
 const declinedStatus = atom({ plugin: 'karea', key: 'declinedStatus' } as const, [] as string[])
 const earlier = atom({ plugin: 'karea', key: 'earlier' } as const, null)
 const openDecisions = atom({ plugin: 'karea', key: 'openDecisions' } as const, [])
@@ -622,10 +627,10 @@ async function declineStatusProposal($: EngineInterface) {
 }
 
 /** KA1409: work no pattern sees (a result, a root cause, a decision): a cheap gate first, then one small model call. */
-async function judgeTurn($: EngineInterface, answer: string) {
+async function judgeTurn($: EngineInterface, answer: string, recorded: string) {
   if (!cfg.autoSync || !cfg.judgeProgress || !answer.trim() || (await read($, pending)).length > 0) return
   const reply = await $.model
-    .complete({ model: 'haiku', system: PROGRESS_SYSTEM, prompt: answer.slice(0, 6000), maxTokens: 100, timeoutMs: 15000 })
+    .complete({ model: 'haiku', system: PROGRESS_SYSTEM, prompt: progressPrompt(answer, recorded), maxTokens: 100, timeoutMs: 15000 })
     .catch(() => undefined)
   const found = reply?.isAnswered ? parseProgress(reply.text) : undefined
   if (!found || (await read($, turnWrote)) || (await read($, syncing))) return
@@ -1013,11 +1018,14 @@ export const register: Register = (on, options) => {
     const kind = e.origin.kind
     // KA1106: a claude -p / Agent SDK turn is the user's request too; the question gate reads it.
     if (kind === 'sdk') await update($, lastPrompt, () => e.text)
+    // A finished background job starts this turn: its result is work, whatever Claude runs next.
+    if (kind === 'task-notification') await update($, turnRan, () => true)
     if (kind !== 'composer' && kind !== 'bridge') return next(e)
 
     await update($, lastPrompt, () => e.text)
     await update($, turnWrote, () => false)
     await update($, turnRan, () => false)
+    await update($, turnRecorded, () => '')
     const now = await $.clock.now()
     const previous = await read($, lastPromptAt)
     const wasCompacted = await read($, needsReread)
@@ -1055,24 +1063,32 @@ export const register: Register = (on, options) => {
 
   on('turn.complete', async ($, e, next) => {
     const done = await next(e)
+    // Read and cleared here, not on the next prompt: a turn started by a background job has none.
+    const wrote = await read($, turnWrote)
+    const ran = await read($, turnRan)
+    const recorded = await read($, turnRecorded)
+    if (e.agentId === undefined) {
+      await update($, turnWrote, () => false)
+      await update($, turnRan, () => false)
+      await update($, turnRecorded, () => '')
+    }
     // KA813: the sync turn is over: only now is the task synced (if Claude wrote to it at all).
     if (e.agentId === undefined && (await read($, syncing))) {
       await update($, syncing, () => false)
-      if ((await read($, turnWrote)) && (await read($, active))) await markTaskSynced($)
+      if (wrote && (await read($, active))) await markTaskSynced($)
       else if (await read($, active)) {
         await update($, pending, dropJudged)
         await refreshChip($)
       }
     } else if (e.agentId === undefined && e.reason === 'answer') {
       await maybeAutoSync($)
-      if ((await read($, turnRan)) && !(await read($, turnWrote)) && (await read($, active))) {
+      if (ran && (await read($, active))) {
         const { answer } = e
-        $.clock.after(0, () => void judgeTurn($, answer))
+        $.clock.after(0, () => void judgeTurn($, answer, recorded))
       }
-      await update($, turnRan, () => false)
     }
     if (!(cfg.detectDecisions || cfg.proposeStatus) || e.agentId !== undefined || e.reason !== 'answer') return done
-    if ((await read($, turnWrote)) || !(await read($, active))) return done
+    if (wrote || !(await read($, active))) return done
     const prompt = await read($, lastPrompt)
     const { answer } = e
     $.clock.after(0, () => void analyzeTurn($, prompt, answer))
@@ -1131,6 +1147,8 @@ export const register: Register = (on, options) => {
       }
 
       await update($, turnWrote, () => true)
+      await update($, turnRan, () => false)
+      await update($, turnRecorded, text => recordedText(text, input))
       const isActive = writeTouchesTask(refs, task)
       if (task && isActive && (await read($, syncing))) {
         // KA813: the first write of a sync is not the sync: wait for the turn to end.
@@ -1146,7 +1164,7 @@ export const register: Register = (on, options) => {
 
     if (readsTask(tool, input, await read($, active)) && (await read($, remote))) await clearRemote($)
 
-    if (e.tool === 'Bash' || tool === 'Edit' || tool === 'Write' || tool === 'NotebookEdit') await update($, turnRan, () => true)
+    if (countsAsWork(tool)) await update($, turnRan, () => true)
 
     if (e.tool === 'Bash') {
       const out = (ran.result ?? {}) as {
